@@ -23,9 +23,13 @@ const PKG_PATH = path.join(ROOT, "package.json");
 
 const pkg = JSON.parse(fs.readFileSync(PKG_PATH, "utf-8"));
 
-const repo = pkg.updateRepo || "";
+let repo = pkg.updateRepo || "";
+// Accept both "owner/repo" and "https://github.com/owner/repo"
+if (repo.includes("github.com/")) {
+  repo = repo.replace(/.*github\.com\//, "").replace(/\.git$/, "");
+}
 if (!repo || !repo.includes("/")) {
-  console.error('\n✗  Seteaza "updateRepo": "owner/repo" in package.json\n');
+  console.error('\n✗  Seteaza "updateRepo": "DavidAlexIlie/learnit-app" in package.json\n');
   process.exit(1);
 }
 const [owner, repoName] = repo.split("/");
