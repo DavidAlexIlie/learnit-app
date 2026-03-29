@@ -1,0 +1,11 @@
+{
+  "appId": "com.learnit.app",
+  "appName": "Learnit",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}

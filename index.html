@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#ffffff" />
+  <title>Learnit</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
+    #root { height: 100%; overflow: hidden; display: flex; flex-direction: column; }
+    * { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+    input, textarea, select { touch-action: auto; }
+    .scroll-view { -webkit-overflow-scrolling: touch; overflow-y: auto; }
+    /* Remove all browser focus outlines — custom styles handle focus indication */
+    *:focus, *:focus-visible { outline: none !important; box-shadow: none !important; }
+    button::-moz-focus-inner { border: 0; }
+    @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #d0d7de; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #b0b8c1; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/main.jsx"></script>
+</body>
+</html>
