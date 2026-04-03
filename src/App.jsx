@@ -27,8 +27,21 @@ async function checkForUpdate() {
 // ─── GitHub Gist Sync ───
 const SYNC_KEY = "learnit-sync-v1";
 
+const BUILT_IN_TOKEN   = typeof __DEFAULT_TOKEN__   !== "undefined" ? __DEFAULT_TOKEN__   : "";
+const BUILT_IN_GIST_ID = typeof __DEFAULT_GIST_ID__ !== "undefined" ? __DEFAULT_GIST_ID__ : "";
+
 function getSyncSettings() {
-  try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch { return {}; }
+  try {
+    const stored = JSON.parse(localStorage.getItem(SYNC_KEY)) || {};
+    // Fill in build-time defaults for anything missing
+    return {
+      token:    stored.token    || BUILT_IN_TOKEN,
+      gistId:   stored.gistId   || BUILT_IN_GIST_ID,
+      lastSync: stored.lastSync || null,
+    };
+  } catch {
+    return { token: BUILT_IN_TOKEN, gistId: BUILT_IN_GIST_ID, lastSync: null };
+  }
 }
 function saveSyncSettings(s) {
   try { localStorage.setItem(SYNC_KEY, JSON.stringify(s)); } catch {}
@@ -158,26 +171,28 @@ function escHtml(s) {
 // ─── Note content renderer: detects ```code``` blocks and highlights them ───
 function noteContentToHtml(content) {
   if (!content) return "";
-  const codeBlockRegex = /```(\w*)\n?([\s\S]*?)```/g;
+  const normalized = content.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const codeBlockRegex = /```(\w*)[^\n]*\n([\s\S]*?)```/g;
   let result = "";
   let lastIdx = 0;
   let match;
-  while ((match = codeBlockRegex.exec(content)) !== null) {
+  while ((match = codeBlockRegex.exec(normalized)) !== null) {
     if (match.index > lastIdx) {
-      result += `<span style="white-space:pre-wrap">${escHtml(content.slice(lastIdx, match.index))}</span>`;
+      const text = normalized.slice(lastIdx, match.index);
+      result += `<span style="white-space:pre-wrap;color:#24292e">${highlightPython(text)}</span>`;
     }
     const lang = match[1] || "python";
     const code = match[2];
     result += `<div style="margin:6px 0;border-radius:6px;overflow:hidden;border:1px solid #e1e4e8;background:#f6f8fa">` +
       `<div style="padding:3px 10px;border-bottom:1px solid #e1e4e8;font-family:monospace;font-size:10px;color:#6a737d;background:#f0f2f5">${escHtml(lang)}</div>` +
-      `<pre style="margin:0;padding:8px 12px;background:#f6f8fa;font-family:'JetBrains Mono','Fira Code',monospace;font-size:12px;line-height:1.5;overflow-x:auto">${highlightPython(code)}</pre>` +
+      `<pre style="margin:0;padding:8px 12px;background:#f6f8fa;font-family:'JetBrains Mono','Fira Code',monospace;font-size:12px;line-height:1.5;overflow-x:auto;white-space:pre">${highlightPython(code)}</pre>` +
       `</div>`;
     lastIdx = match.index + match[0].length;
   }
-  if (lastIdx < content.length) {
-    result += `<span style="white-space:pre-wrap">${escHtml(content.slice(lastIdx))}</span>`;
+  if (lastIdx < normalized.length) {
+    result += `<span style="white-space:pre-wrap;color:#24292e">${highlightPython(normalized.slice(lastIdx))}</span>`;
   }
-  return result || escHtml(content);
+  return result || `<span style="white-space:pre-wrap;color:#24292e">${highlightPython(normalized)}</span>`;
 }
 
 function uid() {
@@ -260,9 +275,9 @@ const NavLinkIcon = ({ size = 20 }) => (
 );
 const NAV_ICONS = { kanban: NavBoardIcon, snippets: NavCodeIcon, notes: NavNoteIcon, links: NavLinkIcon };
 
-const SyncIcon = ({ spinning }) => (
-  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
-    style={spinning ? { animation: "spin 1s linear infinite" } : {}}>
+const SyncIcon = ({ spinning, size = 15 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+    style={spinning ? { animation: "spin 1s linear infinite", display: "block" } : { display: "block" }}>
     <polyline points="1 4 1 10 7 10"/>
     <polyline points="23 20 23 14 17 14"/>
     <path d="M20.49 9A9 9 0 005.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 013.51 15"/>
@@ -280,6 +295,130 @@ const ImportIcon = () => (
     <polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
   </svg>
 );
+
+// ─── Tag context menu + edit components ───
+
+function TagPill({ cat, active, label, isCustom, onClick, onContextMenu }) {
+  const timerRef = useRef(null);
+
+  function startLong(e) {
+    if (!isCustom || !onContextMenu) return;
+    const touch = e.touches?.[0];
+    const x = touch ? touch.clientX : 0;
+    const y = touch ? touch.clientY : 0;
+    timerRef.current = setTimeout(() => onContextMenu(x, y), 500);
+  }
+  function stopLong() { clearTimeout(timerRef.current); }
+
+  const activeStyle = cat
+    ? { background: cat.color + "18", color: cat.color, borderColor: cat.color + "44" }
+    : S.filterBtnActive;
+
+  return (
+    <button
+      style={{ ...S.filterBtn, ...(active ? activeStyle : {}) }}
+      onClick={onClick}
+      onContextMenu={isCustom && onContextMenu ? (e => { e.preventDefault(); onContextMenu(e.clientX, e.clientY); }) : undefined}
+      onTouchStart={startLong} onTouchEnd={stopLong} onTouchMove={stopLong}
+    >
+      {label}
+    </button>
+  );
+}
+
+function TagContextMenu({ x, y, onEdit, onDelete, onClose }) {
+  useEffect(() => {
+    const h = () => onClose();
+    window.addEventListener("mousedown", h);
+    window.addEventListener("touchstart", h);
+    return () => { window.removeEventListener("mousedown", h); window.removeEventListener("touchstart", h); };
+  }, [onClose]);
+
+  const left = Math.min(x, (typeof window !== "undefined" ? window.innerWidth  : 400) - 150);
+  const top  = Math.min(y, (typeof window !== "undefined" ? window.innerHeight : 600) - 100);
+
+  return (
+    <div style={{ position: "fixed", zIndex: 500, left, top, background: "#fff", border: "1px solid #e1e4e8", borderRadius: 8, boxShadow: "0 4px 20px rgba(0,0,0,0.15)", padding: "4px 0", minWidth: 130 }}
+      onMouseDown={e => e.stopPropagation()} onTouchStart={e => e.stopPropagation()}>
+      <button style={S.ctxItem} onClick={onEdit}><PencilIcon /><span>Edit</span></button>
+      <button style={{ ...S.ctxItem, color: "#e03e3e" }} onClick={onDelete}><TrashIcon /><span>Delete</span></button>
+    </div>
+  );
+}
+
+function TagEditModal({ cat, onSave, onClose }) {
+  const [label, setLabel] = useState(cat.label);
+  const [color, setColor] = useState(cat.color);
+  return (
+    <div style={S.overlay} onClick={onClose}>
+      <div style={{ ...S.modal, maxWidth: 320 }} onClick={e => e.stopPropagation()}>
+        <div style={S.modalHeader}>
+          <h3 style={S.modalTitle}>Edit Tag</h3>
+          <button style={S.modalClose} onClick={onClose}>&#x2715;</button>
+        </div>
+        <div style={S.field}>
+          <label style={S.label}>Name</label>
+          <input style={S.input} value={label} autoFocus
+            onChange={e => setLabel(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter") onSave({ ...cat, label, color }); if (e.key === "Escape") onClose(); }} />
+        </div>
+        <div style={S.field}>
+          <label style={S.label}>Color</label>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <input type="color" value={color} onChange={e => setColor(e.target.value)}
+              style={{ width: 44, height: 36, border: "1px solid #e1e4e8", borderRadius: 6, cursor: "pointer", padding: 2 }} />
+            <span style={{ ...S.catBadge, background: color + "18", color }}>{label || "Preview"}</span>
+          </div>
+        </div>
+        <button style={S.saveBtn} onClick={() => onSave({ ...cat, label, color })}>Save</button>
+      </div>
+    </div>
+  );
+}
+
+// ─── OTA Update banner with native installer ───
+function UpdateBanner({ info, onDismiss }) {
+  const [dlState, setDlState] = useState("idle"); // "idle" | "downloading" | "done" | "error"
+  const [errMsg,  setErrMsg]  = useState("");
+
+  async function handleInstall() {
+    setDlState("downloading");
+    try {
+      // Native Android: download to app cache + launch package installer
+      if (window.Capacitor?.isNativePlatform?.()) {
+        await window.Capacitor.Plugins.Updater.downloadAndInstall({ url: info.url });
+        setDlState("done");
+      } else {
+        // Electron / browser fallback
+        window.open(info.url, "_blank");
+        setDlState("idle");
+      }
+    } catch (e) {
+      setErrMsg(e.message || "Download esuat");
+      setDlState("error");
+    }
+  }
+
+  return (
+    <div style={S.updateBanner}>
+      <span style={{ flex: 1, fontSize: 13 }}>
+        <strong>Update disponibil</strong> — v{info.version}
+        {dlState === "error" && <span style={{ color: "#ffc0c0", marginLeft: 8, fontSize: 11 }}>{errMsg}</span>}
+        {dlState === "done"  && <span style={{ color: "#b8f7d0", marginLeft: 8, fontSize: 11 }}>Instaleaza din notificare</span>}
+      </span>
+      {dlState === "idle" || dlState === "error" ? (
+        <button style={S.updateBtn} onClick={handleInstall}>
+          ↓ Update
+        </button>
+      ) : dlState === "downloading" ? (
+        <div style={{ color: "rgba(255,255,255,0.85)", display: "flex", alignItems: "center", gap: 6, fontSize: 12, padding: "5px 10px" }}>
+          <SyncIcon spinning size={14} /> Descarca...
+        </div>
+      ) : null}
+      <button style={S.updateDismiss} onClick={onDismiss}>✕</button>
+    </div>
+  );
+}
 
 // ─── Default data (pre-seeded tasks) ───
 const defaultData = () => ({
@@ -369,21 +508,38 @@ export default function App() {
   }, []);
 
   const updateData = useCallback((fn) => {
-    const next = { ...data };
+    const next = { ...data, customCategories: [...(data.customCategories || [])] };
     fn(next);
     setData(next);
     setSaveFlash(true);
     setTimeout(() => setSaveFlash(false), 1200);
   }, [data, setData]);
 
-  const allCategories = [...CATEGORIES, ...(data.customCategories || [])];
+  const allCategories = [
+    ...CATEGORIES,
+    ...(data.customCategories || []).filter(c => !CATEGORIES.find(b => b.id === c.id)),
+  ];
 
   function onAddCategory(newCat) {
     updateData(d => {
       if (!d.customCategories) d.customCategories = [];
-      if (!d.customCategories.find(c => c.id === newCat.id)) {
+      if (!d.customCategories.find(c => c.id === newCat.id) && !CATEGORIES.find(c => c.id === newCat.id)) {
         d.customCategories.push(newCat);
       }
+    });
+  }
+
+  function onEditCategory(id, updates) {
+    updateData(d => {
+      if (!d.customCategories) return;
+      const idx = d.customCategories.findIndex(c => c.id === id);
+      if (idx >= 0) d.customCategories[idx] = { ...d.customCategories[idx], ...updates };
+    });
+  }
+
+  function onDeleteCategory(id) {
+    updateData(d => {
+      d.customCategories = (d.customCategories || []).filter(c => c.id !== id);
     });
   }
 
@@ -535,16 +691,7 @@ export default function App() {
 
       {/* OTA update banner */}
       {updateInfo && (
-        <div style={S.updateBanner}>
-          <span style={{ flex: 1 }}>
-            <strong>Update disponibil</strong> — v{updateInfo.version}
-          </span>
-          <button style={S.updateBtn}
-            onClick={() => window.open(updateInfo.url, "_blank")}>
-            ↓ Descarca
-          </button>
-          <button style={S.updateDismiss} onClick={() => setUpdateInfo(null)}>✕</button>
-        </div>
+        <UpdateBanner info={updateInfo} onDismiss={() => setUpdateInfo(null)} />
       )}
 
       {/* Toolbar — desktop only for non-kanban, mobile has FAB */}
@@ -609,6 +756,8 @@ export default function App() {
             snippets={data.snippets}
             categories={allCategories}
             onAddCategory={onAddCategory}
+            onEditCategory={onEditCategory}
+            onDeleteCategory={onDeleteCategory}
             onEdit={s  => setModal({ type: "snippet", snippet: { ...s }, isNew: false })}
             onDelete={id => { if (window.confirm("Delete this snippet?")) updateData(d => (d.snippets = d.snippets.filter(x => x.id !== id))); }}
           />
@@ -618,6 +767,8 @@ export default function App() {
             notes={data.notes}
             categories={allCategories}
             onAddCategory={onAddCategory}
+            onEditCategory={onEditCategory}
+            onDeleteCategory={onDeleteCategory}
             onPreview={n => setModal({ type: "notePreview", note: n })}
             onEdit={n  => setModal({ type: "note", note: { ...n }, isNew: false })}
             onDelete={id => { if (window.confirm("Delete this note?")) updateData(d => (d.notes = d.notes.filter(x => x.id !== id))); }}
@@ -628,6 +779,8 @@ export default function App() {
             links={data.links}
             categories={allCategories}
             onAddCategory={onAddCategory}
+            onEditCategory={onEditCategory}
+            onDeleteCategory={onDeleteCategory}
             onEdit={l  => setModal({ type: "link", link: { ...l }, isNew: false })}
             onDelete={id => { if (window.confirm("Delete this link?")) updateData(d => (d.links = d.links.filter(x => x.id !== id))); }}
           />
@@ -925,12 +1078,15 @@ function ListRow({ task, done, onRowClick, onEdit, onDelete, faded }) {
 
 // ─── Snippets View ───
 
-function SnippetsView({ snippets, onEdit, onDelete, categories = CATEGORIES, onAddCategory }) {
-  const [filter, setFilter]     = useState("all");
-  const [copiedId, setCopiedId] = useState(null);
-  const [addingCat, setAddingCat] = useState(false);
+function SnippetsView({ snippets, onEdit, onDelete, categories = CATEGORIES, onAddCategory, onEditCategory, onDeleteCategory }) {
+  const [filter, setFilter]         = useState("all");
+  const [copiedId, setCopiedId]     = useState(null);
+  const [addingCat, setAddingCat]   = useState(false);
   const [newCatLabel, setNewCatLabel] = useState("");
   const [newCatColor, setNewCatColor] = useState("#718096");
+  const [ctxMenu, setCtxMenu]       = useState(null); // { cat, x, y }
+  const [editingCat, setEditingCat] = useState(null);
+
   const filtered = filter === "all" ? snippets : snippets.filter(s => s.category === filter);
 
   function copySnippet(s) {
@@ -943,25 +1099,32 @@ function SnippetsView({ snippets, onEdit, onDelete, categories = CATEGORIES, onA
     if (!newCatLabel.trim()) return;
     const id = newCatLabel.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 20);
     onAddCategory?.({ id, label: newCatLabel.trim(), color: newCatColor });
-    setAddingCat(false);
-    setNewCatLabel("");
-    setNewCatColor("#718096");
+    setAddingCat(false); setNewCatLabel(""); setNewCatColor("#718096");
+  }
+
+  function handleEditCat(updated) {
+    onEditCategory?.(updated.id, { label: updated.label, color: updated.color });
+    setEditingCat(null);
+  }
+
+  function handleDeleteCat(id) {
+    onDeleteCategory?.(id);
+    setCtxMenu(null);
+    if (filter === id) setFilter("all");
   }
 
   return (
     <div style={S.sectionWrap}>
       <div style={S.filterRow}>
-        <button style={{ ...S.filterBtn, ...(filter === "all" ? S.filterBtnActive : {}) }} onClick={() => setFilter("all")}>
-          All ({snippets.length})
-        </button>
+        <TagPill cat={null} active={filter === "all"} label={`All (${snippets.length})`} isCustom={false} onClick={() => setFilter("all")} />
         {categories.map(c => {
           const count = snippets.filter(s => s.category === c.id).length;
           if (!count) return null;
+          const isCustom = !CATEGORIES.find(x => x.id === c.id);
           return (
-            <button key={c.id} onClick={() => setFilter(c.id)}
-              style={{ ...S.filterBtn, ...(filter === c.id ? { background: c.color + "18", color: c.color, borderColor: c.color + "44" } : {}) }}>
-              {c.label} ({count})
-            </button>
+            <TagPill key={c.id} cat={c} active={filter === c.id} label={`${c.label} (${count})`}
+              isCustom={isCustom} onClick={() => setFilter(c.id)}
+              onContextMenu={(x, y) => setCtxMenu({ cat: c, x, y })} />
           );
         })}
         {onAddCategory && !addingCat && (
@@ -1013,50 +1176,80 @@ function SnippetsView({ snippets, onEdit, onDelete, categories = CATEGORIES, onA
           <div style={S.emptyState}>{snippets.length === 0 ? "No snippets yet. Press Ctrl+N to add one." : "No snippets match this filter."}</div>
         )}
       </div>
+      {ctxMenu && (
+        <TagContextMenu x={ctxMenu.x} y={ctxMenu.y}
+          onEdit={() => { setEditingCat(ctxMenu.cat); setCtxMenu(null); }}
+          onDelete={() => handleDeleteCat(ctxMenu.cat.id)}
+          onClose={() => setCtxMenu(null)} />
+      )}
+      {editingCat && <TagEditModal cat={editingCat} onSave={handleEditCat} onClose={() => setEditingCat(null)} />}
     </div>
   );
 }
 
 // ─── Notes View ───
 
-function NotesView({ notes, onEdit, onDelete, onPreview, categories = CATEGORIES, onAddCategory }) {
-  const [addingCat, setAddingCat] = useState(false);
+function NotesView({ notes, onEdit, onDelete, onPreview, categories = CATEGORIES, onAddCategory, onEditCategory, onDeleteCategory }) {
+  const [filter, setFilter]         = useState("all");
+  const [addingCat, setAddingCat]   = useState(false);
   const [newCatLabel, setNewCatLabel] = useState("");
   const [newCatColor, setNewCatColor] = useState("#718096");
+  const [ctxMenu, setCtxMenu]       = useState(null);
+  const [editingCat, setEditingCat] = useState(null);
+
+  const filtered = filter === "all" ? notes : notes.filter(n => n.category === filter);
 
   function handleAddCat() {
     if (!newCatLabel.trim()) return;
     const id = newCatLabel.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 20);
     onAddCategory?.({ id, label: newCatLabel.trim(), color: newCatColor });
-    setAddingCat(false);
-    setNewCatLabel("");
-    setNewCatColor("#718096");
+    setAddingCat(false); setNewCatLabel(""); setNewCatColor("#718096");
+  }
+
+  function handleEditCat(updated) {
+    onEditCategory?.(updated.id, { label: updated.label, color: updated.color });
+    setEditingCat(null);
+  }
+
+  function handleDeleteCat(id) {
+    onDeleteCategory?.(id);
+    setCtxMenu(null);
+    if (filter === id) setFilter("all");
   }
 
   return (
     <div style={S.sectionWrap}>
-      {onAddCategory && (
-        <div style={{ ...S.filterRow, marginBottom: 14 }}>
-          {!addingCat && (
-            <button style={{ ...S.filterBtn, borderStyle: "dashed", color: "#0366d6", borderColor: "#c8e1ff" }}
-              onClick={() => setAddingCat(true)}>+ New Tag</button>
-          )}
-          {addingCat && (
-            <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
-              <input value={newCatLabel} onChange={e => setNewCatLabel(e.target.value)}
-                placeholder="Tag name" autoFocus
-                style={{ width: 90, padding: "3px 8px", fontSize: 12, border: "1px solid #e1e4e8", borderRadius: 5, outline: "none", fontFamily: "inherit" }}
-                onKeyDown={e => { if (e.key === "Enter") handleAddCat(); if (e.key === "Escape") setAddingCat(false); }} />
-              <input type="color" value={newCatColor} onChange={e => setNewCatColor(e.target.value)}
-                style={{ width: 28, height: 26, border: "1px solid #e1e4e8", borderRadius: 4, cursor: "pointer", padding: 0 }} />
-              <button onClick={handleAddCat} style={{ ...S.filterBtn, background: "#0366d6", color: "#fff", borderColor: "#0366d6" }}>Add</button>
-              <button onClick={() => setAddingCat(false)} style={S.filterBtn}>✕</button>
-            </div>
-          )}
-        </div>
-      )}
+      <div style={S.filterRow}>
+        <TagPill cat={null} active={filter === "all"} label={`All (${notes.length})`} isCustom={false} onClick={() => setFilter("all")} />
+        {categories.map(c => {
+          const count = notes.filter(n => n.category === c.id).length;
+          if (!count) return null;
+          const isCustom = !CATEGORIES.find(x => x.id === c.id);
+          return (
+            <TagPill key={c.id} cat={c} active={filter === c.id} label={`${c.label} (${count})`}
+              isCustom={isCustom} onClick={() => setFilter(c.id)}
+              onContextMenu={(x, y) => setCtxMenu({ cat: c, x, y })} />
+          );
+        })}
+        {onAddCategory && !addingCat && (
+          <button style={{ ...S.filterBtn, borderStyle: "dashed", color: "#0366d6", borderColor: "#c8e1ff" }}
+            onClick={() => setAddingCat(true)}>+ New Tag</button>
+        )}
+        {addingCat && (
+          <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
+            <input value={newCatLabel} onChange={e => setNewCatLabel(e.target.value)}
+              placeholder="Tag name" autoFocus
+              style={{ width: 90, padding: "3px 8px", fontSize: 12, border: "1px solid #e1e4e8", borderRadius: 5, outline: "none", fontFamily: "inherit" }}
+              onKeyDown={e => { if (e.key === "Enter") handleAddCat(); if (e.key === "Escape") setAddingCat(false); }} />
+            <input type="color" value={newCatColor} onChange={e => setNewCatColor(e.target.value)}
+              style={{ width: 28, height: 26, border: "1px solid #e1e4e8", borderRadius: 4, cursor: "pointer", padding: 0 }} />
+            <button onClick={handleAddCat} style={{ ...S.filterBtn, background: "#0366d6", color: "#fff", borderColor: "#0366d6" }}>Add</button>
+            <button onClick={() => setAddingCat(false)} style={S.filterBtn}>✕</button>
+          </div>
+        )}
+      </div>
       <div style={S.notesGrid}>
-        {notes.map(n => {
+        {filtered.map(n => {
           const cat = categories.find(c => c.id === n.category) || categories[categories.length - 1];
           const hasCode = /```[\s\S]*?```/.test(n.content);
           return (
@@ -1080,52 +1273,82 @@ function NotesView({ notes, onEdit, onDelete, onPreview, categories = CATEGORIES
             </div>
           );
         })}
-        {notes.length === 0 && <div style={S.emptyState}>No notes yet. Press Ctrl+N to add one.</div>}
+        {filtered.length === 0 && <div style={S.emptyState}>{notes.length === 0 ? "No notes yet. Press Ctrl+N to add one." : "No notes match this filter."}</div>}
       </div>
+      {ctxMenu && (
+        <TagContextMenu x={ctxMenu.x} y={ctxMenu.y}
+          onEdit={() => { setEditingCat(ctxMenu.cat); setCtxMenu(null); }}
+          onDelete={() => handleDeleteCat(ctxMenu.cat.id)}
+          onClose={() => setCtxMenu(null)} />
+      )}
+      {editingCat && <TagEditModal cat={editingCat} onSave={handleEditCat} onClose={() => setEditingCat(null)} />}
     </div>
   );
 }
 
 // ─── Links View ───
 
-function LinksView({ links, onEdit, onDelete, categories = CATEGORIES, onAddCategory }) {
-  const [addingCat, setAddingCat] = useState(false);
+function LinksView({ links, onEdit, onDelete, categories = CATEGORIES, onAddCategory, onEditCategory, onDeleteCategory }) {
+  const [filter, setFilter]         = useState("all");
+  const [addingCat, setAddingCat]   = useState(false);
   const [newCatLabel, setNewCatLabel] = useState("");
   const [newCatColor, setNewCatColor] = useState("#718096");
+  const [ctxMenu, setCtxMenu]       = useState(null);
+  const [editingCat, setEditingCat] = useState(null);
+
+  const filtered = filter === "all" ? links : links.filter(l => l.category === filter);
 
   function handleAddCat() {
     if (!newCatLabel.trim()) return;
     const id = newCatLabel.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 20);
     onAddCategory?.({ id, label: newCatLabel.trim(), color: newCatColor });
-    setAddingCat(false);
-    setNewCatLabel("");
-    setNewCatColor("#718096");
+    setAddingCat(false); setNewCatLabel(""); setNewCatColor("#718096");
+  }
+
+  function handleEditCat(updated) {
+    onEditCategory?.(updated.id, { label: updated.label, color: updated.color });
+    setEditingCat(null);
+  }
+
+  function handleDeleteCat(id) {
+    onDeleteCategory?.(id);
+    setCtxMenu(null);
+    if (filter === id) setFilter("all");
   }
 
   return (
     <div style={S.sectionWrap}>
-      {onAddCategory && (
-        <div style={{ ...S.filterRow, marginBottom: 14 }}>
-          {!addingCat && (
-            <button style={{ ...S.filterBtn, borderStyle: "dashed", color: "#0366d6", borderColor: "#c8e1ff" }}
-              onClick={() => setAddingCat(true)}>+ New Tag</button>
-          )}
-          {addingCat && (
-            <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
-              <input value={newCatLabel} onChange={e => setNewCatLabel(e.target.value)}
-                placeholder="Tag name" autoFocus
-                style={{ width: 90, padding: "3px 8px", fontSize: 12, border: "1px solid #e1e4e8", borderRadius: 5, outline: "none", fontFamily: "inherit" }}
-                onKeyDown={e => { if (e.key === "Enter") handleAddCat(); if (e.key === "Escape") setAddingCat(false); }} />
-              <input type="color" value={newCatColor} onChange={e => setNewCatColor(e.target.value)}
-                style={{ width: 28, height: 26, border: "1px solid #e1e4e8", borderRadius: 4, cursor: "pointer", padding: 0 }} />
-              <button onClick={handleAddCat} style={{ ...S.filterBtn, background: "#0366d6", color: "#fff", borderColor: "#0366d6" }}>Add</button>
-              <button onClick={() => setAddingCat(false)} style={S.filterBtn}>✕</button>
-            </div>
-          )}
-        </div>
-      )}
+      <div style={S.filterRow}>
+        <TagPill cat={null} active={filter === "all"} label={`All (${links.length})`} isCustom={false} onClick={() => setFilter("all")} />
+        {categories.map(c => {
+          const count = links.filter(l => l.category === c.id).length;
+          if (!count) return null;
+          const isCustom = !CATEGORIES.find(x => x.id === c.id);
+          return (
+            <TagPill key={c.id} cat={c} active={filter === c.id} label={`${c.label} (${count})`}
+              isCustom={isCustom} onClick={() => setFilter(c.id)}
+              onContextMenu={(x, y) => setCtxMenu({ cat: c, x, y })} />
+          );
+        })}
+        {onAddCategory && !addingCat && (
+          <button style={{ ...S.filterBtn, borderStyle: "dashed", color: "#0366d6", borderColor: "#c8e1ff" }}
+            onClick={() => setAddingCat(true)}>+ New Tag</button>
+        )}
+        {addingCat && (
+          <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
+            <input value={newCatLabel} onChange={e => setNewCatLabel(e.target.value)}
+              placeholder="Tag name" autoFocus
+              style={{ width: 90, padding: "3px 8px", fontSize: 12, border: "1px solid #e1e4e8", borderRadius: 5, outline: "none", fontFamily: "inherit" }}
+              onKeyDown={e => { if (e.key === "Enter") handleAddCat(); if (e.key === "Escape") setAddingCat(false); }} />
+            <input type="color" value={newCatColor} onChange={e => setNewCatColor(e.target.value)}
+              style={{ width: 28, height: 26, border: "1px solid #e1e4e8", borderRadius: 4, cursor: "pointer", padding: 0 }} />
+            <button onClick={handleAddCat} style={{ ...S.filterBtn, background: "#0366d6", color: "#fff", borderColor: "#0366d6" }}>Add</button>
+            <button onClick={() => setAddingCat(false)} style={S.filterBtn}>✕</button>
+          </div>
+        )}
+      </div>
       <div style={S.linksGrid}>
-        {links.map(l => {
+        {filtered.map(l => {
           const cat = categories.find(c => c.id === l.category) || categories[categories.length - 1];
           return (
             <div key={l.id} style={S.linkCard}>
@@ -1142,8 +1365,15 @@ function LinksView({ links, onEdit, onDelete, categories = CATEGORIES, onAddCate
             </div>
           );
         })}
-        {links.length === 0 && <div style={S.emptyState}>No links yet. Press Ctrl+N to add one.</div>}
+        {filtered.length === 0 && <div style={S.emptyState}>{links.length === 0 ? "No links yet. Press Ctrl+N to add one." : "No links match this filter."}</div>}
       </div>
+      {ctxMenu && (
+        <TagContextMenu x={ctxMenu.x} y={ctxMenu.y}
+          onEdit={() => { setEditingCat(ctxMenu.cat); setCtxMenu(null); }}
+          onDelete={() => handleDeleteCat(ctxMenu.cat.id)}
+          onClose={() => setCtxMenu(null)} />
+      )}
+      {editingCat && <TagEditModal cat={editingCat} onSave={handleEditCat} onClose={() => setEditingCat(null)} />}
     </div>
   );
 }
@@ -1302,68 +1532,51 @@ function NoteModal({ note, isNew, onSave, onClose, categories, onAddCategory }) 
 
 function SyncModal({ settings, data, onPushDone, onPullDone, onSettingsChange, onClose }) {
   const isMobile = useIsMobile();
-  const [token,  setToken]  = useState(settings.token  || "");
-  const [gistId, setGistId] = useState(settings.gistId || "");
-  const [status, setStatus] = useState("");  // "", "loading", "ok", "error"
-  const [msg,    setMsg]    = useState("");
+  const [pushing,    setPushing]    = useState(false);
+  const [pulling,    setPulling]    = useState(false);
+  const [msg,        setMsg]        = useState("");
+  const [msgStatus,  setMsgStatus]  = useState(""); // "ok" | "error"
 
   async function handlePush() {
-    if (!token.trim()) { setMsg("Introdu GitHub token."); setStatus("error"); return; }
-    setStatus("loading"); setMsg("Se incarca...");
+    if (!settings.token) { setMsg("Token lipsa."); setMsgStatus("error"); return; }
+    setPushing(true); setMsg(""); setMsgStatus("");
     try {
-      const id = await pushToGist(data, token.trim(), gistId.trim() || null);
-      onSettingsChange({ token: token.trim(), gistId: id });
-      setGistId(id);
+      const id = await pushToGist(data, settings.token, settings.gistId || null);
+      onSettingsChange({ gistId: id });
       onPushDone(id);
-      setStatus("ok"); setMsg(`✓ Date incarcate! Gist ID: ${id}`);
+      setMsg("Pushed!"); setMsgStatus("ok");
+      setTimeout(onClose, 800);
     } catch (e) {
-      setStatus("error"); setMsg(`✗ ${e.message}`);
+      setMsg(e.message); setMsgStatus("error");
+    } finally {
+      setPushing(false);
     }
   }
 
   async function handlePull() {
-    if (!token.trim() || !gistId.trim()) { setMsg("Ai nevoie de token + Gist ID."); setStatus("error"); return; }
-    setStatus("loading"); setMsg("Se descarca...");
+    if (!settings.token || !settings.gistId) { setMsg("Token sau Gist ID lipsa."); setMsgStatus("error"); return; }
+    setPulling(true); setMsg(""); setMsgStatus("");
     try {
-      const pulled = await pullFromGist(token.trim(), gistId.trim());
-      onSettingsChange({ token: token.trim(), gistId: gistId.trim() });
+      const pulled = await pullFromGist(settings.token, settings.gistId);
       onPullDone(pulled);
-      setStatus("ok"); setMsg("✓ Date descarcate si aplicate!");
-      setTimeout(onClose, 1200);
+      setMsg("Aplicat!"); setMsgStatus("ok");
+      setTimeout(onClose, 800);
     } catch (e) {
-      setStatus("error"); setMsg(`✗ ${e.message}`);
+      setMsg(e.message); setMsgStatus("error");
+    } finally {
+      setPulling(false);
     }
   }
 
-  const mobileStyle = isMobile ? { width: "100%", maxWidth: "100%", height: "100vh", maxHeight: "100vh", borderRadius: 0, margin: 0, padding: "20px 16px 80px" } : {};
+  const mobileStyle = isMobile ? { width: "100%", maxWidth: "100%", height: "auto", maxHeight: "80vh", borderRadius: "12px 12px 0 0", margin: 0, marginTop: "auto", padding: "20px 16px 40px" } : {};
   const lastSync = settings.lastSync ? new Date(settings.lastSync).toLocaleString() : null;
 
   return (
-    <div style={{ ...S.overlay, ...(isMobile ? { alignItems: "flex-start" } : {}) }} onClick={onClose}>
-      <div style={{ ...S.modal, maxWidth: 480, ...mobileStyle }} onClick={e => e.stopPropagation()}>
+    <div style={{ ...S.overlay, ...(isMobile ? { alignItems: "flex-end" } : {}) }} onClick={onClose}>
+      <div style={{ ...S.modal, maxWidth: 360, ...mobileStyle }} onClick={e => e.stopPropagation()}>
         <div style={S.modalHeader}>
-          <h3 style={S.modalTitle}>GitHub Gist Sync</h3>
+          <h3 style={S.modalTitle}>Sync</h3>
           <button style={S.modalClose} onClick={onClose}>&#x2715;</button>
-        </div>
-
-        {/* Instructions */}
-        <div style={{ background: "#f1f8ff", border: "1px solid #c8e1ff", borderRadius: 8, padding: "10px 14px", marginBottom: 18, fontSize: 12, color: "#0366d6", lineHeight: 1.7 }}>
-          <strong>Setup:</strong> Du-te la <code>github.com/settings/tokens</code> → <em>Generate new token (classic)</em> → bifează <strong>gist</strong> → copiaza tokenul aici.<br/>
-          Prima data dai <strong>Push</strong> → se creaza Gist-ul automat. Pe celelalte device-uri pui tokenul + Gist ID-ul si dai <strong>Pull</strong>.
-        </div>
-
-        <div style={S.field}>
-          <label style={S.label}>GitHub Personal Access Token</label>
-          <input style={{ ...S.input, fontFamily: "monospace", fontSize: 12 }}
-            type="password" value={token} placeholder="ghp_xxxxxxxxxxxx"
-            onChange={e => setToken(e.target.value)} />
-        </div>
-
-        <div style={S.field}>
-          <label style={S.label}>Gist ID <span style={{ fontWeight: 400, textTransform: "none", color: "#959da5" }}>(se completeaza automat dupa primul Push)</span></label>
-          <input style={{ ...S.input, fontFamily: "monospace", fontSize: 12 }}
-            value={gistId} placeholder="lasa gol pentru Gist nou"
-            onChange={e => setGistId(e.target.value)} />
         </div>
 
         {lastSync && (
@@ -1372,30 +1585,23 @@ function SyncModal({ settings, data, onPushDone, onPullDone, onSettingsChange, o
 
         {msg && (
           <div style={{ marginBottom: 14, padding: "8px 12px", borderRadius: 7, fontSize: 13,
-            background: status === "ok" ? "#dcffe4" : status === "error" ? "#ffebe9" : "#f6f8fa",
-            color:      status === "ok" ? "#22863a" : status === "error" ? "#b31d28" : "#586069",
-            border:     `1px solid ${status === "ok" ? "#34d05866" : status === "error" ? "#f8514966" : "#e1e4e8"}` }}>
+            background: msgStatus === "ok" ? "#dcffe4" : "#ffebe9",
+            color:      msgStatus === "ok" ? "#22863a" : "#b31d28",
+            border:     `1px solid ${msgStatus === "ok" ? "#34d05866" : "#f8514966"}` }}>
             {msg}
           </div>
         )}
 
         <div style={{ display: "flex", gap: 10 }}>
-          <button style={{ ...S.saveBtn, flex: 1, background: "#22863a", marginTop: 0 }}
-            onClick={handlePush} disabled={status === "loading"}>
-            ↑ Push (upload)
+          <button style={{ ...S.saveBtn, flex: 1, background: "#22863a", marginTop: 0, display: "flex", alignItems: "center", justifyContent: "center", gap: 7 }}
+            onClick={handlePush} disabled={pushing || pulling}>
+            {pushing ? <SyncIcon spinning size={16} /> : "↑ Push"}
           </button>
-          <button style={{ ...S.saveBtn, flex: 1, background: settings.gistId ? "#0366d6" : "#959da5", marginTop: 0 }}
-            onClick={handlePull} disabled={status === "loading" || !settings.gistId && !gistId}>
-            ↓ Pull (download)
+          <button style={{ ...S.saveBtn, flex: 1, background: settings.gistId ? "#0366d6" : "#959da5", marginTop: 0, display: "flex", alignItems: "center", justifyContent: "center", gap: 7 }}
+            onClick={handlePull} disabled={pushing || pulling || !settings.gistId}>
+            {pulling ? <SyncIcon spinning size={16} /> : "↓ Pull"}
           </button>
         </div>
-
-        {gistId && (
-          <div style={{ marginTop: 14, padding: "8px 12px", background: "#f6f8fa", borderRadius: 6, fontSize: 11, color: "#586069" }}>
-            <strong>Gist ID</strong> (copiaza pe celelalte device-uri):<br/>
-            <code style={{ userSelect: "all", color: "#0366d6" }}>{gistId}</code>
-          </div>
-        )}
       </div>
     </div>
   );
@@ -1610,7 +1816,7 @@ const S = {
   noteCard:  { background: "#fff", border: "1px solid #e1e4e8", borderRadius: 10, padding: 14 },
   noteHeader:  { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 },
   noteTitle:   { fontSize: 14, fontWeight: 600, color: "#24292e", marginBottom: 7 },
-  noteContent: { fontSize: 13, color: "#586069", lineHeight: 1.7, whiteSpace: "pre-wrap", maxHeight: 200, overflow: "auto" },
+  noteContent: { fontSize: 13, lineHeight: 1.7, maxHeight: 200, overflow: "auto" },
 
   // Links
   linksGrid: { display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(min(280px,100%),1fr))", gap: 12 },
@@ -1672,6 +1878,14 @@ const S = {
     fontWeight: 600, marginTop: 8, fontFamily: "inherit", outline: "none",
   },
   emptyState: { color: "#b0b8c1", textAlign: "center", padding: 48, fontSize: 14 },
+
+  // Tag context menu item
+  ctxItem: {
+    display: "flex", alignItems: "center", gap: 8, width: "100%",
+    background: "transparent", border: "none", color: "#24292e",
+    padding: "8px 14px", cursor: "pointer", fontSize: 13, fontFamily: "inherit",
+    textAlign: "left", outline: "none",
+  },
 
   // OTA update banner
   updateBanner: {
